@@ -56,16 +56,18 @@ function sim(S,D){const n=S.length/2;let a1=0,b1=0,c1=0,d1=0;for(let i=0;i<n;i++
   const a=dot/nn,b=cr/nn;return{a,b,tx:c1-(a*a1-b*b1),ty:d1-(b*a1+a*b1)}}
 const inv=m=>{const n=m.a*m.a+m.b*m.b,a=m.a/n,b=-m.b/n;return{a,b,tx:-(a*m.tx-b*m.ty),ty:-(b*m.tx+a*m.ty)}};
 const toT=(d,sz,mean,std)=>{const n=sz*sz,f=new Float32Array(3*n);for(let i=0;i<n;i++){f[i]=(d[4*i]-mean)/std;f[n+i]=(d[4*i+1]-mean)/std;f[2*n+i]=(d[4*i+2]-mean)/std}return new ort.Tensor('float32',f,[1,3,sz,sz])};
-const cc={};const cropCtx=sz=>cc[sz]||(cc[sz]=mkc(sz,sz).getContext('2d',{willReadFrequently:true}));
+const cc={};const cropCtx=sz=>cc[sz]||(cc[sz]=(()=>{const x=mkc(sz,sz).getContext('2d',{willReadFrequently:true});x.imageSmoothingQuality='high';return x})());
 function crop(src,m,sz){const x=cropCtx(sz);x.setTransform(1,0,0,1,0,0);x.clearRect(0,0,sz,sz);x.setTransform(m.a,m.b,-m.b,m.a,m.tx,m.ty);x.drawImage(src,0,0);x.setTransform(1,0,0,1,0,0);return x.getImageData(0,0,sz,sz).data}
 
-const dctx=mkc(640,640).getContext('2d',{willReadFrequently:true});
-async function detect(det,src,W,H,thr){ // SCRFD: returns 5 keypoints of the best-scoring face in src pixels
-  dctx.fillStyle='#000';dctx.fillRect(0,0,640,640);const sc=Math.min(640/W,640/H);dctx.drawImage(src,0,0,W*sc,H*sc);
-  const r=await det.run({[det.inputNames[0]]:toT(dctx.getImageData(0,0,640,640).data,640,127.5,128)});
+let DS=CFG.DET_SIZE||640;const dcs={};
+async function detect(det,src,W,H,thr,sz){ // SCRFD: returns 5 keypoints of the best-scoring face in src pixels
+  sz=sz||DS;const dctx=dcs[sz]||(dcs[sz]=mkc(sz,sz).getContext('2d',{willReadFrequently:true}));
+  dctx.fillStyle='#000';dctx.fillRect(0,0,sz,sz);const sc=Math.min(sz/W,sz/H);dctx.drawImage(src,0,0,W*sc,H*sc);
+  let r;try{r=await det.run({[det.inputNames[0]]:toT(dctx.getImageData(0,0,sz,sz).data,sz,127.5,128)})}
+  catch(e){if(sz===640)throw e;L('Detector rejected '+sz+'px input, falling back to 640');DS=640;return detect(det,src,W,H,thr,640)}
   const o=det.outputNames.map(n=>r[n]),g=d=>o.filter(x=>x.dims[x.dims.length-1]===d).sort((a,b)=>b.dims[b.dims.length-2]-a.dims[a.dims.length-2]);
   const S=g(1),K=g(10);let best=null;
-  [8,16,32].forEach((st,k)=>{const cols=640/st,sd=S[k].data,kp=K[k].data;
+  [8,16,32].forEach((st,k)=>{const cols=sz/st,sd=S[k].data,kp=K[k].data;
     for(let n=0;n<sd.length;n++)if(sd[n]>(best?best.s:thr)){const c=n>>1,cx=(c%cols)*st,cy=((c/cols)|0)*st,kk=[];
       for(let j=0;j<5;j++)kk.push((cx+kp[n*10+2*j]*st)/sc,(cy+kp[n*10+2*j+1]*st)/sc);best={s:sd[n],k:kk}}});
   return best&&best.k}
@@ -96,7 +98,7 @@ async function run(){
   const bm=await createImageBitmap(imf),sc0=Math.min(1,CFG.MAX_SIDE/Math.max(bm.width,bm.height)),iw=Math.round(bm.width*sc0),ih=Math.round(bm.height*sc0);
   const ic=mkc(iw,ih);ic.getContext('2d').drawImage(bm,0,0,iw,ih);
   const det=await mk(await fetchModel(CFG.DET_URL,'face detector'),['wasm']);
-  P('Finding face in image',0.02);const sk=await detect(det,ic,iw,ih,CFG.DET_THRESH);
+  P('Finding face in image',0.02);const sk=await detect(det,ic,iw,ih,CFG.DET_THRESH,640);
   if(!sk)throw new Error('No face found in the image. Use a clear, front-facing photo.');
   const rec=await mk(await fetchModel(CFG.REC_URL,'face recognition'),['wasm']);
   P('Computing identity',0.03);
@@ -118,7 +120,7 @@ async function run(){
   const m=vt.matrix||[1,0,0,0,1,0],rot=((Math.round(Math.atan2(m[1],m[0])*180/Math.PI)%360)+360)%360;
   const cw=vt.video.width,ch=vt.video.height,sw90=rot%180!==0,W0=sw90?ch:cw,H0=sw90?cw:ch,s=Math.min(1,CFG.MAX_SIDE/Math.max(W0,H0));
   const W=Math.round(W0*s/2)*2,H=Math.round(H0*s/2)*2,fps=N/dur;
-  const cv=mkc(W,H),ctx=cv.getContext('2d');
+  const cv=mkc(W,H),ctx=cv.getContext('2d');ctx.imageSmoothingQuality='high';
   const dcfg={codec:vt.codec,codedWidth:cw,codedHeight:ch,description:desc(o.f,vt.id)};
   if(!(await VideoDecoder.isConfigSupported(dcfg)).supported)throw new Error('Video codec '+vt.codec+' not decodable here.');
   let ecfg=null;for(const c of['avc1.640028','avc1.4d0028','avc1.42001f']){const t={codec:c,width:W,height:H,bitrate:Math.round(W*H*fps*CFG.BITRATE_PER_PIXEL),framerate:fps};
@@ -128,9 +130,9 @@ async function run(){
     audio:o.at?{codec:'aac',numberOfChannels:o.at.audio.channel_count,sampleRate:o.at.audio.sample_rate}:undefined,fastStart:'in-memory',firstTimestampBehavior:'offset'});
   const enc=new VideoEncoder({output:(c,md)=>mux.addVideoChunk(c,md),error:e=>{throw e}});enc.configure(ecfg);
   const q=[];const dec=new VideoDecoder({output:f=>q.push(f),error:e=>{throw e}});dec.configure(dcfg);
-  const fc=mkc(128,128),fx=fc.getContext('2d'),mc=mkc(128,128),mx=mc.getContext('2d');
-  const grad=mx.createRadialGradient(64,64,32,64,64,60);grad.addColorStop(0,'rgba(255,255,255,1)');grad.addColorStop(1,'rgba(255,255,255,0)');
-  const od=fx.createImageData(128,128);let prev=null,fi=0,done=0,flushed=false,swapped=0;const t0=performance.now();
+  const fc=mkc(128,128),fx=fc.getContext('2d'),mc=mkc(128,128),mx=mc.getContext('2d');mx.imageSmoothingQuality='high';
+  const grad=mx.createRadialGradient(64,64,26,64,64,54);grad.addColorStop(0,'rgba(255,255,255,1)');grad.addColorStop(1,'rgba(255,255,255,0)');
+  const od=fx.createImageData(128,128);let prev=null,fi=0,done=0,flushed=false,swapped=0,tDet=0,tSw=0;const t0=performance.now();
   L(`Video ${cw}x${ch} rot ${rot}° -> ${W}x${H}, ${N} frames @ ${fps.toFixed(1)} fps, codec ${vt.codec}`);
 
   while(done<N){
@@ -138,13 +140,16 @@ async function run(){
     if(fi===N&&!flushed){flushed=true;dec.flush().catch(()=>{})}
     if(!q.length){await sleep(4);if(flushed&&dec.decodeQueueSize===0&&!q.length&&done<N){await sleep(200);if(!q.length)break}continue}
     const fr=q.shift();ctx.save();ctx.translate(W/2,H/2);ctx.rotate(rot*Math.PI/180);ctx.drawImage(fr,-(sw90?H:W)/2,-(sw90?W:H)/2,sw90?H:W,sw90?W:H);ctx.restore();
-    let k=await detect(det,cv,W,H,CFG.DET_THRESH);
+    const ta=performance.now();let k=await detect(det,cv,W,H,CFG.DET_THRESH);tDet+=performance.now()-ta;const tb=performance.now();
     if(k){const ed=Math.hypot(k[2]-k[0],k[3]-k[1]);if(prev&&Math.hypot(k[0]-prev[0],k[1]-prev[1])<ed*0.8)k=k.map((v,i)=>v*0.6+prev[i]*0.4);prev=k;
-      const mt=sim(k,T128),r=(await sw.run({target:toT(crop(cv,mt,128),128,0,255),source:latT}))[sw.outputNames[0]];
+      const mt=sim(k,T128),cd=crop(cv,mt,128),r=(await sw.run({target:toT(cd,128,0,255),source:latT}))[sw.outputNames[0]];
       if(r.type!=='float32')throw new Error('Swap model outputs '+r.type+'; need float32 I/O model.');
-      const d=r.data;for(let i=0;i<16384;i++){od.data[4*i]=Math.max(0,Math.min(255,d[i]*255));od.data[4*i+1]=Math.max(0,Math.min(255,d[16384+i]*255));od.data[4*i+2]=Math.max(0,Math.min(255,d[32768+i]*255));od.data[4*i+3]=255}
+      const d=r.data,so=[0,0,0],ss=[0,0,0],qo=[0,0,0],qs=[0,0,0];let cnt=0; // match mean/contrast of swapped face to the original face (central region)
+    for(let y=0;y<128;y++)for(let x=0;x<128;x++){if((x-64)**2+(y-64)**2>1936)continue;const i=y*128+x;cnt++;for(let c=0;c<3;c++){const a=cd[4*i+c],b=d[c*16384+i]*255;so[c]+=a;qo[c]+=a*a;ss[c]+=b;qs[c]+=b*b}}
+    const adj=[0,1,2].map(c=>{const mo=so[c]/cnt,ms=ss[c]/cnt,vo=Math.sqrt(Math.max(1,qo[c]/cnt-mo*mo)),vs=Math.sqrt(Math.max(1,qs[c]/cnt-ms*ms));return[mo,ms,Math.min(1.3,Math.max(0.75,vo/vs))]});
+    for(let i=0;i<16384;i++){for(let c=0;c<3;c++){const v=(d[c*16384+i]*255-adj[c][1])*adj[c][2]+adj[c][0];od.data[4*i+c]=Math.max(0,Math.min(255,v))}od.data[4*i+3]=255}
       fx.putImageData(od,0,0);mx.globalCompositeOperation='source-over';mx.clearRect(0,0,128,128);mx.drawImage(fc,0,0);mx.globalCompositeOperation='destination-in';mx.fillStyle=grad;mx.fillRect(0,0,128,128);mx.globalCompositeOperation='source-over';
-      const iv=inv(mt);ctx.setTransform(iv.a,iv.b,-iv.b,iv.a,iv.tx,iv.ty);ctx.drawImage(mc,0,0);ctx.setTransform(1,0,0,1,0,0);swapped++}
+      const iv=inv(mt);ctx.setTransform(iv.a,iv.b,-iv.b,iv.a,iv.tx,iv.ty);ctx.drawImage(mc,0,0);ctx.setTransform(1,0,0,1,0,0);swapped++;tSw+=performance.now()-tb}
     else prev=null;
     // mandatory AI-generated label
     const fs=Math.max(12,Math.round(W/38));ctx.font=`600 ${fs}px -apple-system,sans-serif`;const tx='AI-generated · consensual face swap',tw=ctx.measureText(tx).width;
@@ -152,7 +157,7 @@ async function run(){
     const ts=fr.timestamp,du=fr.duration;fr.close();
     while(enc.encodeQueueSize>4)await sleep(4);
     const out=new VideoFrame(cv,{timestamp:ts,duration:du});enc.encode(out,{keyFrame:done%60===0});out.close();done++;
-    if(done%3===0||done===N){const el=(performance.now()-t0)/1000,sp=done/el;P('Swapping faces',0.06+0.88*done/N,`Frame ${done}/${N} · ${sp.toFixed(2)} fps · ETA ${Math.max(0,Math.round((N-done)/sp))} s · faces swapped in ${swapped}`)}
+    if(done%3===0||done===N){const el=(performance.now()-t0)/1000,sp=done/el;P('Swapping faces',0.06+0.88*done/N,`Frame ${done}/${N} · ${sp.toFixed(2)} fps · ETA ${Math.max(0,Math.round((N-done)/sp))} s · faces swapped in ${swapped} · detect ${(tDet/done).toFixed(0)} ms, swap ${(tSw/Math.max(1,swapped)).toFixed(0)} ms per frame`)}
     if(done%10===0)await sleep(0)}
   P('Finalising MP4 + copying original audio',0.95);await enc.flush();
   if(o.at){const cfg=audioCfg(o.f,o.at.id);let first=true;

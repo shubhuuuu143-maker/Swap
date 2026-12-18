@@ -11,5 +11,6 @@ export const CFG = {
   MAX_SIDE: 1280,       // output long side (memory/speed)
   MAX_SECONDS: 32,
   DET_THRESH: 0.5,
-  BITRATE_PER_PIXEL: 0.12
+  DET_SIZE: 480,        // detector input (multiple of 32). 640 = more accurate, slower; falls back to 640 if rejected
+  BITRATE_PER_PIXEL: 0.2
 };
