@@ -105,23 +105,24 @@ async function run(){
   const emb=(await rec.run({[rec.inputNames[0]]:toT(crop(ic,sim(sk,T112),112),112,127.5,127.5)}))[rec.outputNames[0]].data;
   await rec.release();
   let en=0;for(const v of emb)en+=v*v;en=Math.sqrt(en);
-  const swBytes=await fetchModel(CFG.SWAP_URL,'swap model (large)');
+  let swBytes=await fetchModel(CFG.SWAP_URL,'swap model (large)');
   const em0=findEmap(swBytes);if(em0)L('emap found in swap model: len '+em0.len+' tag '+em0.tag.toString(16)+' hdr: '+em0.hdr);else L('emap not in swap model file; trying fp32 tail');
   const emap=em0?em0.f:await fetchEmap();
   const lat=new Float32Array(512);for(let j=0;j<512;j++){let s=0;for(let i=0;i<512;i++)s+=emb[i]/en*emap[i*512+j];lat[j]=s}
   let ln=0;for(const v of lat)ln+=v*v;ln=Math.sqrt(ln);for(let j=0;j<512;j++)lat[j]/=ln;
   const latT=new ort.Tensor('float32',lat,[1,512]);
-  P('Initialising swap model',0.04);const sw=await mk(swBytes,eps);
+  P('Initialising swap model',0.04);const sw=await mk(swBytes,eps);swBytes=null;
   L('Swap model ready on '+(gpu?'WebGPU (if the browser accepted it)':'WASM'));
 
   // ---- demux video
   P('Reading video',0.05);const o=await demux(await vf.arrayBuffer());const vt=o.vt,N=o.v.length;
+  const aud=[];let acfg=null;if(o.at){acfg=audioCfg(o.f,o.at.id);for(const x of o.a)aud.push({d:x.data.slice(),t:x.cts*1e6/x.timescale,u:x.duration*1e6/x.timescale});o.a=null}
   const dur=vt.duration/vt.timescale;if(dur>CFG.MAX_SECONDS)throw new Error('Video is '+dur.toFixed(1)+' s; max is '+CFG.MAX_SECONDS+' s.');
   const m=vt.matrix||[1,0,0,0,1,0],rot=((Math.round(Math.atan2(m[1],m[0])*180/Math.PI)%360)+360)%360;
   const cw=vt.video.width,ch=vt.video.height,sw90=rot%180!==0,W0=sw90?ch:cw,H0=sw90?cw:ch,s=Math.min(1,CFG.MAX_SIDE/Math.max(W0,H0));
   const W=Math.round(W0*s/2)*2,H=Math.round(H0*s/2)*2,fps=N/dur;
   const cv=mkc(W,H),ctx=cv.getContext('2d');ctx.imageSmoothingQuality='high';
-  const dcfg={codec:vt.codec,codedWidth:cw,codedHeight:ch,description:desc(o.f,vt.id)};
+  const dcfg={codec:vt.codec,codedWidth:cw,codedHeight:ch,description:desc(o.f,vt.id)};o.f=null; // drop the demuxer (and its copy of the file) now that the decoder config is read
   if(!(await VideoDecoder.isConfigSupported(dcfg)).supported)throw new Error('Video codec '+vt.codec+' not decodable here.');
   let ecfg=null;for(const c of['avc1.640028','avc1.4d0028','avc1.42001f']){const t={codec:c,width:W,height:H,bitrate:Math.round(W*H*fps*CFG.BITRATE_PER_PIXEL),framerate:fps};
     if((await VideoEncoder.isConfigSupported(t)).supported){ecfg=t;break}}
@@ -163,12 +164,15 @@ async function run(){
     const out=new VideoFrame(cv,{timestamp:ts,duration:du});enc.encode(out,{keyFrame:done%60===0});out.close();done++;
     if(done%3===0||done===N){const el=(performance.now()-t0)/1000,sp=done/el;P('Swapping faces',0.06+0.88*done/N,`Frame ${done}/${N} · ${sp.toFixed(2)} fps · ETA ${Math.max(0,Math.round((N-done)/sp))} s · faces swapped in ${swapped} · detect ${(tDet/done).toFixed(0)} ms, swap ${(tSw/Math.max(1,swapped)).toFixed(0)} ms per frame`)}
     if(done%10===0)await sleep(0)}
-  P('Finalising MP4 + copying original audio',0.95);await enc.flush();
-  if(o.at){const cfg=audioCfg(o.f,o.at.id);let first=true;
-    for(const x of o.at ? o.a:[]){const meta=first?{decoderConfig:{codec:'mp4a.40.2',numberOfChannels:o.at.audio.channel_count,sampleRate:o.at.audio.sample_rate,description:cfg}}:undefined;first=false;
-      mux.addAudioChunkRaw(x.data,'key',x.cts*1e6/x.timescale,x.duration*1e6/x.timescale,meta)}}
-  mux.finalize();const blob=new Blob([mux.target.buffer],{type:'video/mp4'});
+  P('Freeing memory before building the MP4',0.95);
+  await enc.flush();enc.close();try{dec.close()}catch(_){}
+  await sw.release();await det.release();o.v=null;q.length=0; // models + source samples are no longer needed: critical on iPhone
+  await sleep(300);P('Finalising MP4 + copying original audio',0.97);
+  if(aud.length){let first=true;
+    for(const x of aud){const meta=first?{decoderConfig:{codec:'mp4a.40.2',numberOfChannels:o.at.audio.channel_count,sampleRate:o.at.audio.sample_rate,description:acfg}}:undefined;first=false;
+      mux.addAudioChunkRaw(x.d,'key',x.t,x.u,meta)}}
+  aud.length=0;mux.finalize();const blob=new Blob([mux.target.buffer],{type:'video/mp4'});mux.target.buffer=null;
   const url=URL.createObjectURL(blob);$('#out').src=url;$('#dl').href=url;$('#rc').hidden=false;
   $('#sh').onclick=async()=>{const f=new File([blob],'ai-generated-faceswap.mp4',{type:'video/mp4'});try{await navigator.share({files:[f]})}catch(e){}};
-  await sw.release();await det.release();wake&&wake.release();
+  wake&&wake.release();
   P('Done',1,`${done} frames, ${swapped} with a swapped face, ${((performance.now()-t0)/1000).toFixed(0)} s`);$('#go').disabled=false}
