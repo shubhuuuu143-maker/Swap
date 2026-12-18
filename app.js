@@ -77,10 +77,10 @@ async function run(){
   // ---- source face -> identity latent (recognition model is released before the swapper loads, to save RAM)
   const bm=await createImageBitmap(imf),sc0=Math.min(1,CFG.MAX_SIDE/Math.max(bm.width,bm.height)),iw=Math.round(bm.width*sc0),ih=Math.round(bm.height*sc0);
   const ic=mkc(iw,ih);ic.getContext('2d').drawImage(bm,0,0,iw,ih);
-  const det=await mk(await fetchModel(CFG.DET_URL,'face detector'),eps);
+  const det=await mk(await fetchModel(CFG.DET_URL,'face detector'),['wasm']);
   P('Finding face in image',0.02);const sk=await detect(det,ic,iw,ih,CFG.DET_THRESH);
   if(!sk)throw new Error('No face found in the image. Use a clear, front-facing photo.');
-  const rec=await mk(await fetchModel(CFG.REC_URL,'face recognition'),eps);
+  const rec=await mk(await fetchModel(CFG.REC_URL,'face recognition'),['wasm']);
   P('Computing identity',0.03);
   const emb=(await rec.run({[rec.inputNames[0]]:toT(crop(ic,sim(sk,T112),112),112,127.5,127.5)}))[rec.outputNames[0]].data;
   await rec.release();
