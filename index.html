@@ -1,0 +1,30 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Consent Face Swap</title>
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="theme-color" content="#0b0b12">
+<style>
+:root{--bg:#0b0b12;--card:#161622;--line:#262638;--tx:#f2f2f7;--mu:#8e8ea3;--ac:#8b7bff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.45 -apple-system,system-ui,sans-serif;padding:max(16px,env(safe-area-inset-top)) 16px max(24px,env(safe-area-inset-bottom))}
+main{max-width:520px;margin:auto}h1{font-size:24px;margin:8px 0 4px}p.s{color:var(--mu);margin:0 0 16px;font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px;margin-bottom:12px}
+label.f{display:block;font-weight:600;margin-bottom:6px}input[type=file]{width:100%;color:var(--mu)}
+.chk{display:flex;gap:10px;align-items:flex-start;font-size:14px;margin:8px 0}.chk input{margin-top:3px;width:20px;height:20px;flex:none}
+button,a.b{display:block;width:100%;text-align:center;text-decoration:none;color:#fff;background:var(--ac);border:0;border-radius:14px;padding:15px;font-size:17px;font-weight:600;margin-top:8px}
+button:disabled{opacity:.35}.alt{background:#2a2a40}
+.track{height:10px;background:#23233a;border-radius:9px;overflow:hidden;margin:10px 0 6px}#bar{height:100%;width:0;background:linear-gradient(90deg,#8b7bff,#5ac8fa);transition:width .2s}
+#stat,#log{color:var(--mu);font-size:13px}#log{white-space:pre-wrap}video{width:100%;border-radius:14px;background:#000}.warn{font-size:13px;color:#ffb86b}
+</style></head><body><main>
+<h1>Consent Face Swap</h1><p class="s">Runs entirely on your iPhone. Nothing is uploaded or stored on a server.</p>
+<div class="card"><label class="f">1 · Target video (≤ 30 s)</label><input id="vid" type="file" accept="video/*"></div>
+<div class="card"><label class="f">2 · Face image (clear, front-facing)</label><input id="img" type="file" accept="image/*"></div>
+<div class="card"><label class="f">3 · Consent</label>
+<label class="chk"><input type="checkbox" id="c1">The person whose face is in the image has given me explicit consent to use it for this swap.</label>
+<label class="chk"><input type="checkbox" id="c2">I have the right to edit this video, and anyone shown in it whose face may be swapped agrees.</label>
+<label class="chk"><input type="checkbox" id="c3">I will not use the result to deceive, harass, defame or impersonate anyone. I understand a visible “AI-generated” label is burned into the output.</label></div>
+<button id="go" disabled>Start face swap</button>
+<div class="card" id="pc" hidden><div id="stage">Idle</div><div class="track"><div id="bar"></div></div><div id="stat"></div><div id="log"></div>
+<p class="warn">Keep Safari open, screen on and the phone plugged in. Locking the screen can kill processing.</p></div>
+<div class="card" id="rc" hidden><video id="out" controls playsinline></video><a class="b" id="dl" download="ai-generated-faceswap.mp4">Download MP4</a><button class="alt" id="sh">Share / Save to Photos</button></div>
+</main><script type="module" src="app.js"></script></body></html>
