@@ -30,6 +30,15 @@ function findEmap(u){const key=[...'buff2fs'].map(c=>c.charCodeAt(0));let i=0;
       if(len===1048576)return new Float32Array(u.slice(p,p+len).buffer);
       if(len===524288)return Float32Array.from(new Uint16Array(u.slice(p,p+len).buffer),f16)}}i++}
   return null}
+async function fetchEmap(){ // fp16 file lacks emap: read only the last 4 MB of the fp32 file via a Range request
+  const c=await caches.open('models-v1'),key='https://emap.local/emap-v1',h=await c.match(key);if(h)return new Float32Array(await h.arrayBuffer());
+  P('Fetching identity matrix (small, one time)',null,'');
+  const hd=await fetch(CFG.EMAP_URL,{method:'HEAD'}),size=+hd.headers.get('content-length');
+  if(!size)throw new Error('Cannot read size of '+CFG.EMAP_URL);
+  const r=await fetch(CFG.EMAP_URL,{headers:{Range:'bytes='+(size-4194304)+'-'}});
+  if(r.status!==206){try{r.body.cancel()}catch(_){}throw new Error('Server ignored the Range request (HTTP '+r.status+')')}
+  const e=findEmap(new Uint8Array(await r.arrayBuffer()));if(!e)throw new Error('emap not found in the last 4 MB of '+CFG.EMAP_URL);
+  await c.put(key,new Response(e.buffer.slice(0)));return e}
 const mk=async(b,eps)=>ort.InferenceSession.create(b,{executionProviders:eps,graphOptimizationLevel:'all'});
 
 function sim(S,D){const n=S.length/2;let a1=0,b1=0,c1=0,d1=0;for(let i=0;i<n;i++){a1+=S[2*i];b1+=S[2*i+1];c1+=D[2*i];d1+=D[2*i+1]}
@@ -86,7 +95,7 @@ async function run(){
   await rec.release();
   let en=0;for(const v of emb)en+=v*v;en=Math.sqrt(en);
   const swBytes=await fetchModel(CFG.SWAP_URL,'swap model (large)');
-  const emap=findEmap(swBytes);if(!emap)throw new Error('Could not extract the identity matrix (emap) from this model file. Use a model file that still contains it (see README).');
+  const emap=findEmap(swBytes)||await fetchEmap();
   const lat=new Float32Array(512);for(let j=0;j<512;j++){let s=0;for(let i=0;i<512;i++)s+=emb[i]/en*emap[i*512+j];lat[j]=s}
   let ln=0;for(const v of lat)ln+=v*v;ln=Math.sqrt(ln);for(let j=0;j<512;j++)lat[j]/=ln;
   const latT=new ort.Tensor('float32',lat,[1,512]);
