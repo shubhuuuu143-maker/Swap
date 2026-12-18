@@ -23,22 +23,27 @@ async function fetchModel(url,label){
     return new Uint8Array(await blob.arrayBuffer())}
   return new Uint8Array(await r.arrayBuffer());
 }
-// inswapper stores its 512x512 "emap" as an unused initializer named buff2fs; pull it out of the raw protobuf.
-function findEmap(u){const key=[...'buff2fs'].map(c=>c.charCodeAt(0));let i=0;
-  while((i=u.indexOf(key[0],i))>=0){if(key.every((k,j)=>u[i+j]===k)){let p=i+key.length;
-    if(u[p]===0x4a){p++;let len=0,sh=0,b;do{b=u[p++];len|=(b&127)<<sh;sh+=7}while(b&128);
-      if(len===1048576)return new Float32Array(u.slice(p,p+len).buffer);
-      if(len===524288)return Float32Array.from(new Uint16Array(u.slice(p,p+len).buffer),f16)}}i++}
-  return null}
-async function fetchEmap(){ // fp16 file lacks emap: read only the last 4 MB of the fp32 file via a Range request
-  const c=await caches.open('models-v1'),key='https://emap.local/emap-v1',h=await c.match(key);if(h)return new Float32Array(await h.arrayBuffer());
+// inswapper's emap is its LAST initializer (graph.initializer[-1]), a 512x512 float32 matrix = raw_data of 1048576 bytes.
+// Match by structure (no name): raw_data tag 4A + varint(1048576)=80 80 40, with dims 512,512 (80 04 twice) just before it.
+function findEmap(u){let best=null,i=0;
+  while((i=u.indexOf(0x4a,i))>=0){
+    if(u[i+1]===0x80&&u[i+2]===0x80&&u[i+3]===0x40&&i+4+1048576<=u.length){
+      const w=u.subarray(Math.max(0,i-128),i);let c=0;for(let j=0;j+1<w.length;j++)if(w[j]===0x80&&w[j+1]===0x04){c++;j++}
+      if(c>=2)best=i+4}
+    i++}
+  if(best===null)return null;const f=new Float32Array(u.slice(best,best+1048576).buffer);
+  for(let k=0;k<f.length;k+=997)if(!isFinite(f[k])||Math.abs(f[k])>50)return null;return f}
+async function fetchEmap(){ // read only the tail of the fp32 file (Range request), widening if needed
+  const c=await caches.open('models-v1'),key='https://emap.local/emap-v2',h=await c.match(key);if(h)return new Float32Array(await h.arrayBuffer());
   P('Fetching identity matrix (small, one time)',null,'');
   const hd=await fetch(CFG.EMAP_URL,{method:'HEAD'}),size=+hd.headers.get('content-length');
   if(!size)throw new Error('Cannot read size of '+CFG.EMAP_URL);
-  const r=await fetch(CFG.EMAP_URL,{headers:{Range:'bytes='+(size-4194304)+'-'}});
-  if(r.status!==206){try{r.body.cancel()}catch(_){}throw new Error('Server ignored the Range request (HTTP '+r.status+')')}
-  const e=findEmap(new Uint8Array(await r.arrayBuffer()));if(!e)throw new Error('emap not found in the last 4 MB of '+CFG.EMAP_URL);
-  await c.put(key,new Response(e.buffer.slice(0)));return e}
+  for(const tail of[8,48,160]){const st=Math.max(0,size-tail*1048576);
+    const r=await fetch(CFG.EMAP_URL,{headers:{Range:'bytes='+st+'-'}});
+    if(r.status!==206){try{r.body.cancel()}catch(_){}throw new Error('Server ignored the Range request (HTTP '+r.status+')')}
+    L('Searching last '+tail+' MB for emap');const e=findEmap(new Uint8Array(await r.arrayBuffer()));
+    if(e){await c.put(key,new Response(e.buffer.slice(0)));return e}}
+  throw new Error('emap not found in '+CFG.EMAP_URL)}
 const mk=async(b,eps)=>ort.InferenceSession.create(b,{executionProviders:eps,graphOptimizationLevel:'all'});
 
 function sim(S,D){const n=S.length/2;let a1=0,b1=0,c1=0,d1=0;for(let i=0;i<n;i++){a1+=S[2*i];b1+=S[2*i+1];c1+=D[2*i];d1+=D[2*i+1]}
@@ -95,7 +100,7 @@ async function run(){
   await rec.release();
   let en=0;for(const v of emb)en+=v*v;en=Math.sqrt(en);
   const swBytes=await fetchModel(CFG.SWAP_URL,'swap model (large)');
-  const emap=findEmap(swBytes)||await fetchEmap();
+  const emap=await fetchEmap();
   const lat=new Float32Array(512);for(let j=0;j<512;j++){let s=0;for(let i=0;i<512;i++)s+=emb[i]/en*emap[i*512+j];lat[j]=s}
   let ln=0;for(const v of lat)ln+=v*v;ln=Math.sqrt(ln);for(let j=0;j<512;j++)lat[j]/=ln;
   const latT=new ort.Tensor('float32',lat,[1,512]);
